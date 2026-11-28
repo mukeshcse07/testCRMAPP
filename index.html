@@ -272,6 +272,63 @@ function queueStatus(value) {
   statusQ = statusQ.then(() => setApiStatus(value)).catch(() => {});
 }
 
+/* ---------- On final registration: write the FINAL selections back into the same ticket custom fields ----------
+   These are the same fields fillFromCF()/applyAutofill() read from. Only fields that exist on the ticket are written. */
+function cfKeyByName(match) {
+  const d = cfDefs().find(x => x && x.name && match(nk(x.name)));
+  return d ? d.key : '';
+}
+
+/* Snapshot the form NOW (before resetForm) and build { fieldKey: value } */
+function finalCFPayload() {
+  const vis = id => !$(id + 'w').classList.contains('hide');
+  const out = {};
+  const put = (key, val) => { if (key) out[key] = String(val == null ? '' : val).slice(0, 250); };
+
+  put(cfKeyByName(n => n === 'ecomticketcategory'), optTxt('cat'));
+  put(cfKeyByName(n => n === 'type'), optTxt('type'));
+  put(cfKeyByName(n => n === 'wrapuplevel1'), vis('s1') ? optTxt('s1') : '');   // '' clears a stale value
+  put(cfKeyByName(n => n === 'wrapuplevel2'), vis('s2') ? optTxt('s2') : '');
+
+  /* Package ID: only when the agent entered a different order number (keeps suffixes like "INP1") */
+  const pk = pkgByKey();
+  const ord = $('orderNo').value.trim();
+  if (pk.key && ord) {
+    const oldNo = (pk.val.match(/\d{6,}/) || [''])[0];
+    if (oldNo !== ord) put(pk.key, ord);
+  }
+  return out;
+}
+
+async function writeFinalCF(payload) {
+  try { await yReady; } catch (e) {}
+  const y = window.yApp;
+  if (!Object.keys(payload).length) { console.warn('[YApps] no matching custom fields to update'); return false; }
+  if (!y || (typeof y.updateTicketCF !== 'function' && typeof y.update !== 'function')) {
+    console.warn('[YApps] SDK not ready - custom fields NOT updated:', payload); return false;
+  }
+  for (let i = 1; i <= 3; i++) {
+    try {
+      await writeCF(y, payload);
+      /* keep the local copy in sync */
+      (YC.raw = YC.raw || []).push({ ticketDetails: { customFields: Object.assign({}, payload) } });
+      console.log('[YApps] Custom fields updated on registration:', payload);
+      return true;
+    } catch (e) {
+      console.warn('[YApps] custom field update failed (try ' + i + ')', e);
+      await new Promise(r => setTimeout(r, 1500));
+    }
+  }
+  toast('Complaint registered, but the ticket fields could not be updated', 'err');
+  return false;
+}
+
+/* snapshot immediately, write in the background on the same queue as the status writes */
+function queueFinalCF() {
+  const payload = finalCFPayload();
+  statusQ = statusQ.then(() => writeFinalCF(payload)).catch(() => {});
+}
+
 /* API call failed -> code + message, as usual */
 function reportFail(method, path, detail) {
   const code = (/HTTP (\d+)/.exec(detail) || [])[1] || (/^Network/.test(detail) ? 'NETWORK' : 'ERROR');
@@ -440,7 +497,7 @@ async function pullYellow() {
   if (!YC.agentName && td && td.agentName) YC.agentName = str(td.agentName);
   if (!YC.agentEmail && td && td.agentEmail) YC.agentEmail = str(td.agentEmail);
   AGENT_ID = agentIdFromCF();
-  /* NEW: an agent picked manually from the CSV list wins over the ticket value */
+  /* an agent picked manually from the CSV list wins over the ticket value */
   if (agentOv) { AGENT_ID = agentOv.id; YC.agentName = agentOv.name; }
   if (!AGENT_ID) console.warn('[AgentID] not found in ticket custom fields (key ' + AGENT_ID_KEY + ' / "CRM LuLu Agent ID" / "Agent ID")');
   agent.id = AGENT_ID;
@@ -462,7 +519,7 @@ async function refreshYellow() {
   const prev = YC.ticketId;
   await pullYellow(); renderCtx();
   if (YC.ticketId && prev && YC.ticketId !== prev) {
-    agentOv = null;                         // NEW: new ticket -> go back to the agent Yellow.ai reports
+    agentOv = null;                         // new ticket -> go back to the agent Yellow.ai reports
     await pullYellow(); renderCtx();
     resetForm(); viewId = justRegistered = ''; viewList = []; lastReg = null;
     if ($('p-view').classList.contains('on')) loadView();
@@ -473,7 +530,7 @@ window.addEventListener('focus', refreshYellow);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshYellow(); });
 function renderCtx() {
   $('tId').textContent = YC.ticketId || '—';
-  /* Agent ID / Agent name are now editable inputs - do not overwrite the one being typed in */
+  /* Agent ID / Agent name are editable inputs - do not overwrite the one being typed in */
   if (document.activeElement !== $('aId')) $('aId').value = AGENT_ID || '';
   if (document.activeElement !== $('aName')) $('aName').value = YC.agentName || YC.agentEmail || agent.name || '';
   $('aName').title = YC.agentEmail || '';
@@ -597,12 +654,12 @@ async function uploadImages(files, complaintId, compAssignId, imageType) {
 /* Only files the user picked manually */
 async function collectFiles() { return [...$('files').files]; }
 
-/* ---------- NEW: editable Agent ID / Agent name (lookup in live_agent_details CSV) ----------
+/* ---------- editable Agent ID / Agent name (lookup in live_agent_details CSV) ----------
    Type an Agent ID  -> the agent name is filled.
    Type an Agent name -> pick from the suggestions and the Agent ID is filled.
    The chosen agent is used for every API call (AGENT_ID) and in the draft e-mail signature. */
 const AGENTS = [{"n":"Mukesh","i":"810281"},{"n":"Mukil","i":"810281"},{"n":"Shubha Prabhakaran Nair","i":"810917"},{"n":"Anu Jaison","i":"811031"},{"n":"Sini Sanjaya","i":"811258"},{"n":"Maria Sheela Xavier","i":"811266"},{"n":"Jithin Baby","i":"811442"},{"n":"Jyoti Sooryan","i":"811512"},{"n":"Anagha Aliyangath Meethal","i":"811554"},{"n":"Giresh Kumar","i":"811571"},{"n":"Harikrishnan Vattezhath","i":"811701"},{"n":"Justin Babu","i":"811989"},{"n":"Boni Joseph Antony","i":"812036"},{"n":"Abishek James","i":"812068"},{"n":"Aldrin Kalaparambath Felix","i":"812070"},{"n":"Aysha Nazrin Arimbassery Abdul Rahman","i":"812080"},{"n":"Luxy Mariya","i":"812084"},{"n":"Dawnwin Mathew Varghese","i":"812187"},{"n":"Maria Kuriakose","i":"812264"},{"n":"Athira Mohanan","i":"812268"},{"n":"Sufiya Shamsudeen","i":"812288"},{"n":"Mithun Swaminathan","i":"812289"},{"n":"Angel Joseph","i":"812290"},{"n":"Muhammed Aslam","i":"812300"},{"n":"Rose Ann Manuel","i":"812307"},{"n":"Parvathy Balaji","i":"812333"},{"n":"Haritha Vellathody","i":"812334"},{"n":"Adheena Hashim","i":"812354"},{"n":"Nivedhitha Vadakkummury Shaju","i":"812361"},{"n":"Krishnan Vishnu","i":"812377"},{"n":"Akhil Puthanpurayil Gopalan","i":"812378"},{"n":"Amrutha Thilak","i":"812379"},{"n":"Anita Augustine","i":"812396"},{"n":"Sachin Chacko","i":"812408"},{"n":"Aswathy Sivaraman Nair","i":"812423"},{"n":"Fathima Mehnaaz Mohammed Ismail","i":"812424"},{"n":"Vishnu Muraleedharan Pillai","i":"812445"},{"n":"Kevin Peter Roy","i":"812446"},{"n":"Ananthakrishnan Aayikkeri Shanmughan","i":"812448"},{"n":"Mohammed Faras Puthiyaveetil Ansar","i":"812478"},{"n":"Avinash Shibu","i":"812479"},{"n":"Mary Leaya Josey","i":"812480"},{"n":"Kashinadhan Parakkattumalil Radhakrishnan","i":"812481"},{"n":"Neethu Thumbayil Ganesan","i":"812483"},{"n":"Anagha Animon","i":"812487"},{"n":"Ashna Sebastian","i":"812500"},{"n":"Femy Antony","i":"812502"},{"n":"Meekhamol Paulose","i":"812503"},{"n":"Leeyander Yedhukulan","i":"812504"},{"n":"Syamily Sasi","i":"812505"},{"n":"Midhun Omanakuttan","i":"812506"},{"n":"Harikrishnan Anil","i":"812510"},{"n":"Dibul Jaffer Kaja Hussain","i":"812514"},{"n":"Shilpa Varghese","i":"812515"},{"n":"Sherima Susan Varghese","i":"812516"},{"n":"Amal Pathirikottil","i":"812565"},{"n":"Anurag Appayya Mohan","i":"812580"},{"n":"Rohit Joshi Johan","i":"812614"},{"n":"Jojittu George","i":"812615"},{"n":"Arjun Sanjay","i":"812616"},{"n":"Sachin Parambikkatil Peethambaran","i":"812617"},{"n":"Vignesh Krishnan","i":"812618"},{"n":"Leon Reji","i":"812619"},{"n":"Fasal Palakkal Pareed","i":"812620"},{"n":"Aneez Hassan","i":"812621"},{"n":"Nishanth Roy","i":"812622"},{"n":"Nabeel Kakkatuparambil Naseer","i":"812634"},{"n":"Arun Nair","i":"812658"},{"n":"Sana Pattanath Sathyan","i":"812659"},{"n":"Jasmine Punnakkattussery Sunu","i":"812676"},{"n":"Krishnaja Sukesan","i":"812677"},{"n":"Grashin Luiz","i":"810513"},{"n":"Sriram YM","i":"810281"},{"n":"Grashin","i":"810513"}];
-let agentOv = null;   // agent picked manually by the user {i, n} -> stored as {id, name}
+let agentOv = null;   // agent picked manually by the user -> stored as {id, name}
 
 function setAgent(rec) {
   agentOv = { id: rec.i, name: rec.n };
@@ -865,6 +922,7 @@ $('submit').onclick = async () => {
     if (!res.status) { reportFail('POST', '/api/ext/crm/registerComplaint', 'status=false - ' + (res.message || 'Registration failed')); throw new Error(res.message || 'Registration failed'); }
     if ((res.message || '').toLowerCase().includes('already exists')) { toast(res.message, 'err'); busy($('submit'), false); return; }
     const id = res.complaintId, f = await collectFiles();
+    if (id) queueFinalCF();   // NEW: write final category/type/sub types/order no back to the ticket custom fields (snapshots the form now, before resetForm)
     /* remember this complaint so the e-mail can still be drafted after the form is cleared */
     lastReg = { id: id ? String(id) : '', name: $('custName').value.trim(), email: $('email').value.trim(), orderNo: $('orderNo').value.trim(),
       issue: [optTxt('type'), optTxt('s1'), optTxt('s2')].filter(Boolean).join(' > ') || optTxt('cat'), desc: $('desc').value.trim() };
