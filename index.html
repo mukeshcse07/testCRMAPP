@@ -274,29 +274,61 @@ function queueStatus(value) {
 
 /* ---------- On final registration: write the FINAL selections back into the same ticket custom fields ----------
    These are the same fields fillFromCF()/applyAutofill() read from. Only fields that exist on the ticket are written. */
-function cfKeyByName(match) {
-  const d = cfDefs().find(x => x && x.name && match(nk(x.name)));
-  return d ? d.key : '';
+/* ---- Field map from the ticket settings ----
+   a1 Type (tags) <- Category | h1 E Com Ticket Category (hierarchical) <- Complaint Type > Sub1 > Sub2
+   s3 Wrap Up Level 1 <- Sub Type 1 | s4 Wrap Up Level 2 <- Sub Type 2 | s1 Package ID <- order no */
+const A1_TAGS = ['E Commerce','Happiness Program','Store','Marketing/Other Emails','MOCD Community Program','Uniform','Call Wrap up','Incoming Call','Outgoing Call'];
+/* Optional: if the ticket's field definitions do not include the h1 options, paste the whole "h1" object
+   from your settings JSON here, e.g. const H1_FALLBACK = { levels: [...], options: [[...],[...],[...]] }; */
+const H1_FALLBACK = null;
+
+const defByKey = k => cfDefs().find(d => d && d.key === k);
+const h1Def = () => { const d = defByKey('h1'); return (d && d.options && d) || (H1_FALLBACK && H1_FALLBACK.options ? H1_FALLBACK : null); };
+
+/* walk the h1 tree level by level, matching names (ignores case/punctuation) */
+function h1Path(names) {
+  const def = h1Def(); if (!def) return [];
+  const out = []; let parent = null;
+  for (let lv = 0; lv < names.length && names[lv]; lv++) {
+    const list = (def.options[lv] || []).filter(o => o.parent === parent);
+    const hit = matchBy(list, 'name', [names[lv]]);
+    if (!hit) break;
+    out.push(hit); parent = hit.id;
+  }
+  return out;
+}
+/* match the format the ticket already uses (ids or names); names if the field is empty */
+function h1Value(path) {
+  const first = String(flat(cfValues().h1)[0] || '');
+  const ids = /^id[0-9a-f]{6,}-/i.test(first);
+  return path.map(o => ids ? o.id : o.name);
 }
 
-/* Snapshot the form NOW (before resetForm) and build { fieldKey: value } */
 function finalCFPayload() {
   const vis = id => !$(id + 'w').classList.contains('hide');
   const out = {};
-  const put = (key, val) => { if (key) out[key] = String(val == null ? '' : val).slice(0, 250); };
+  const put = (key, val) => { out[key] = Array.isArray(val) ? val : String(val == null ? '' : val).slice(0, 250); };
 
-  put(cfKeyByName(n => n === 'ecomticketcategory'), optTxt('cat'));
-  put(cfKeyByName(n => n === 'type'), optTxt('type'));
-  put(cfKeyByName(n => n === 'wrapuplevel1'), vis('s1') ? optTxt('s1') : '');   // '' clears a stale value
-  put(cfKeyByName(n => n === 'wrapuplevel2'), vis('s2') ? optTxt('s2') : '');
+  /* a1 Type: only when the Category matches one of its tags */
+  const a1 = defByKey('a1'), tags = (a1 && a1.tags) || A1_TAGS;
+  const tag = matchBy(tags.map(t => ({ t })), 't', [optTxt('cat')]);
+  if (tag) put('a1', tag.t);
 
-  /* Package ID: only when the agent entered a different order number (keeps suffixes like "INP1") */
-  const pk = pkgByKey();
+  /* h1 E Com Ticket Category: Complaint Type > Sub Type 1 > Sub Type 2 */
+  const path = h1Path([optTxt('type'), vis('s1') ? optTxt('s1') : '', vis('s2') ? optTxt('s2') : '']);
+  if (path.length) put('h1', h1Value(path));
+
+  /* Wrap Up levels are plain text; '' clears a stale value */
+  put('s3', vis('s1') ? optTxt('s1') : '');
+  put('s4', vis('s2') ? optTxt('s2') : '');
+
+  /* Package ID: write when the order number differs from what the field holds (also when empty) */
   const ord = $('orderNo').value.trim();
-  if (pk.key && ord) {
-    const oldNo = (pk.val.match(/\d{6,}/) || [''])[0];
-    if (oldNo !== ord) put(pk.key, ord);
+  if (ord) {
+    const oldNo = (pkgByKey().val.match(/\d{6,}/) || [''])[0];
+    if (oldNo !== ord) put('s1', ord);
   }
+  console.log('[YApps] custom field payload to write:', out);
   return out;
 }
 
@@ -472,6 +504,7 @@ function agentIdFromCF() {
 function logCF() {
   try {
     const vals = cfValues();
+    console.log('[CF defs] h1 options present:', !!(defByKey('h1') && defByKey('h1').options), '| a1 tags present:', !!(defByKey('a1') && defByKey('a1').tags));
     console.table(cfDefs().map(d => ({ name: d.name, key: d.key, value: JSON.stringify(vals[d.key] ?? '') })));
   } catch (e) {}
 }
