@@ -272,11 +272,17 @@ function queueStatus(value) {
   statusQ = statusQ.then(() => setApiStatus(value)).catch(() => {});
 }
 
-/* ---------- On final registration: write the FINAL selections back into the same ticket custom fields ----------
-   These are the same fields fillFromCF()/applyAutofill() read from. Only fields that exist on the ticket are written. */
-/* ---- Field map from the ticket settings ----
-   a1 Type (tags) <- Category | h1 E Com Ticket Category (hierarchical) <- Complaint Type > Sub1 > Sub2
-   s3 Wrap Up Level 1 <- Sub Type 1 | s4 Wrap Up Level 2 <- Sub Type 2 | s1 Package ID <- order no */
+/* ---------- On final registration: write the FINAL selections back into the ticket custom fields ----------
+   Field map (from the ticket settings):
+   a1 Type (tags)                     <- Category (only when it matches one of the tags)
+   h1 E Com Ticket Category (hier.)   <- Complaint Type > Sub Type 1 > Sub Type 2
+   s3 Wrap Up Level 1 (text)          <- Sub Type 1
+   s4 Wrap Up Level 2 (text)          <- Sub Type 2
+   s1 Package ID (text)               <- order number (only when changed) */
+/* When are the ticket custom fields updated?
+   'submit'  = as soon as the agent clicks Submit (after the form is validated), even if the CRM registration then fails
+   'success' = only after the complaint is registered successfully */
+const CF_WRITE_MODE = 'submit';
 const A1_TAGS = ['E Commerce','Happiness Program','Store','Marketing/Other Emails','MOCD Community Program','Uniform','Call Wrap up','Incoming Call','Outgoing Call'];
 /* Optional: if the ticket's field definitions do not include the h1 options, paste the whole "h1" object
    from your settings JSON here, e.g. const H1_FALLBACK = { levels: [...], options: [[...],[...],[...]] }; */
@@ -297,30 +303,32 @@ function h1Path(names) {
   }
   return out;
 }
-/* match the format the ticket already uses (ids or names); names if the field is empty */
+/* h1 hierarchical value = array of {levelName, name, id} (same shape the ticket already holds) */
 function h1Value(path) {
-  const first = String(flat(cfValues().h1)[0] || '');
-  const ids = /^id[0-9a-f]{6,}-/i.test(first);
-  return path.map(o => ids ? o.id : o.name);
+  const def = h1Def();
+  return path.map((o, i) => ({ levelName: (def && def.levels && def.levels[i]) || '', name: o.name, id: o.id }));
 }
 
+/* Snapshot the form NOW (before resetForm) and build { fieldKey: value } */
 function finalCFPayload() {
   const vis = id => !$(id + 'w').classList.contains('hide');
   const out = {};
   const put = (key, val) => { out[key] = Array.isArray(val) ? val : String(val == null ? '' : val).slice(0, 250); };
+  const oldVal = k => String(flat(cfValues()[k]).join(', ')).trim();
+  /* text fields: skip when both the old and new value are empty */
+  const putText = (k, v) => { if (v || oldVal(k)) put(k, v); };
 
-  /* a1 Type: only when the Category matches one of its tags */
+  /* a1 Type is a TAGS field -> array with one tag, only when the Category matches a tag */
   const a1 = defByKey('a1'), tags = (a1 && a1.tags) || A1_TAGS;
   const tag = matchBy(tags.map(t => ({ t })), 't', [optTxt('cat')]);
-  if (tag) put('a1', tag.t);
+  if (tag) put('a1', [tag.t]);
 
   /* h1 E Com Ticket Category: Complaint Type > Sub Type 1 > Sub Type 2 */
   const path = h1Path([optTxt('type'), vis('s1') ? optTxt('s1') : '', vis('s2') ? optTxt('s2') : '']);
   if (path.length) put('h1', h1Value(path));
 
-  /* Wrap Up levels are plain text; '' clears a stale value */
-  put('s3', vis('s1') ? optTxt('s1') : '');
-  put('s4', vis('s2') ? optTxt('s2') : '');
+  putText('s3', vis('s1') ? optTxt('s1') : '');
+  putText('s4', vis('s2') ? optTxt('s2') : '');
 
   /* Package ID: write when the order number differs from what the field holds (also when empty) */
   const ord = $('orderNo').value.trim();
@@ -328,31 +336,34 @@ function finalCFPayload() {
     const oldNo = (pkgByKey().val.match(/\d{6,}/) || [''])[0];
     if (oldNo !== ord) put('s1', ord);
   }
-  console.log('[YApps] custom field payload to write:', out);
+  console.log('[YApps] custom field payload to write:', JSON.stringify(out));
   return out;
 }
 
 async function writeFinalCF(payload) {
   try { await yReady; } catch (e) {}
-  const y = window.yApp;
-  if (!Object.keys(payload).length) { console.warn('[YApps] no matching custom fields to update'); return false; }
+  const y = window.yApp, keys = Object.keys(payload);
+  if (!keys.length) { console.warn('[YApps] nothing to update'); return false; }
   if (!y || (typeof y.updateTicketCF !== 'function' && typeof y.update !== 'function')) {
     console.warn('[YApps] SDK not ready - custom fields NOT updated:', payload); return false;
   }
-  for (let i = 1; i <= 3; i++) {
-    try {
-      await writeCF(y, payload);
-      /* keep the local copy in sync */
-      (YC.raw = YC.raw || []).push({ ticketDetails: { customFields: Object.assign({}, payload) } });
-      console.log('[YApps] Custom fields updated on registration:', payload);
-      return true;
-    } catch (e) {
-      console.warn('[YApps] custom field update failed (try ' + i + ')', e);
-      await new Promise(r => setTimeout(r, 1500));
-    }
+  const sync = obj => (YC.raw = YC.raw || []).push({ ticketDetails: { customFields: Object.assign({}, obj) } });
+
+  /* 1) everything in one call */
+  try {
+    await writeCF(y, payload); sync(payload);
+    console.log('[YApps] Custom fields updated (one call):', payload);
+    return true;
+  } catch (e) { console.warn('[YApps] combined update failed - trying field by field', e); }
+
+  /* 2) one field at a time, so a single rejected field cannot block the others */
+  const failed = [];
+  for (const k of keys) {
+    try { await writeCF(y, { [k]: payload[k] }); sync({ [k]: payload[k] }); console.log('[YApps] field OK:', k, payload[k]); }
+    catch (e) { failed.push(k); console.warn('[YApps] field FAILED:', k, JSON.stringify(payload[k]), e); }
   }
-  toast('Complaint registered, but the ticket fields could not be updated', 'err');
-  return false;
+  if (failed.length) toast('Registered, but these ticket fields were not updated: ' + failed.join(', '), 'err');
+  return !failed.length;
 }
 
 /* snapshot immediately, write in the background on the same queue as the status writes */
@@ -379,7 +390,8 @@ async function api(method, path, body) {
   catch (e) { reportFail(method, path, 'Network error: ' + (e.message || e)); throw e; }
   if (r.status === 401 || r.status === 440) { logout(true); throw new Error('expired'); }
   if (!r.ok) {
-    let m = ''; try { m = (await r.json()).message; } catch (e) {}
+    let m = ''; try { const j = await r.json(); m = j.message || JSON.stringify(j).slice(0, 150); } catch (e) {}
+    console.warn('[API ' + r.status + ']', method, path, m);
     /* every error status (400, 422, 500 ...) is written to the field; only 404 (e.g. order not found) is ignored */
     if (r.status !== 404) reportFail(method, path, 'HTTP ' + r.status + (m ? ' - ' + m : ''));
     throw new Error(m || 'HTTP ' + r.status);
@@ -504,8 +516,8 @@ function agentIdFromCF() {
 function logCF() {
   try {
     const vals = cfValues();
-    console.log('[CF defs] h1 options present:', !!(defByKey('h1') && defByKey('h1').options), '| a1 tags present:', !!(defByKey('a1') && defByKey('a1').tags));
     console.table(cfDefs().map(d => ({ name: d.name, key: d.key, value: JSON.stringify(vals[d.key] ?? '') })));
+    console.log('[CF defs] h1 options present:', !!(defByKey('h1') && defByKey('h1').options), '| a1 tags present:', !!(defByKey('a1') && defByKey('a1').tags));
   } catch (e) {}
 }
 
@@ -515,11 +527,11 @@ async function pullYellow() {
   if (!y) return false;
   const un = r => r && (r.eventResponse && r.eventResponse.eventData || r.data) || r;
   const T = p => Promise.race([Promise.resolve(p), new Promise(r => setTimeout(() => r(null), 6000))]);
-  const R = await Promise.allSettled([T(y.getTicket && y.getTicket()), T(y.getAgent && y.getAgent()), T(y.ask && y.ask('ask_ticket_cf_info')), T(y.getTicketCF && y.getTicketCF())]);
+  const R = await Promise.allSettled([T(y.ask('ask_ticket_info')), T(y.ask('ask_agent_info')), T(y.ask('ask_ticket_cf_info')), T(y.getTicketCF && y.getTicketCF())]);
   const v = p => p.status === 'fulfilled' ? un(p.value) : null;
   const tk = v(R[0]), ag = v(R[1]), ask = v(R[2]), cf = v(R[3]);
   console.log('[YApps] ticket / agent / ask / customFields:', tk, ag, ask, cf);
-  YC.raw = [ask, cf];
+  YC.raw = [tk, ask, cf];
   YC.ticketId = str(dig(tk, ['ticketid', 'ticketnumber', 'displayid']) ?? dig(ask, ['ticketid']) ?? dig(tk, ['id']));
   YC.agentId = str(dig(ag, ['agentid', 'userid', 'uid', 'employeeid', 'id']));
   const fn = dig(ag, ['firstname']), ln = dig(ag, ['lastname']);
@@ -932,6 +944,7 @@ function validate() {
 }
 $('submit').onclick = async () => {
   if (!validate()) return;
+  if (CF_WRITE_MODE === 'submit') queueFinalCF();   // update ticket custom fields on Submit click
   const raw = $('mobile').value.replace('+', '').replace(/\s/g, ''); let cc = '', num = raw;
   for (const c of CC) if (raw.startsWith(c)) { cc = c; num = raw.slice(c.length); break; }
   const dept = $('dept').value, refund = $('refund').value, subId = $('s2').value || $('s1').value || $('type').value;
@@ -955,7 +968,7 @@ $('submit').onclick = async () => {
     if (!res.status) { reportFail('POST', '/api/ext/crm/registerComplaint', 'status=false - ' + (res.message || 'Registration failed')); throw new Error(res.message || 'Registration failed'); }
     if ((res.message || '').toLowerCase().includes('already exists')) { toast(res.message, 'err'); busy($('submit'), false); return; }
     const id = res.complaintId, f = await collectFiles();
-    if (id) queueFinalCF();   // NEW: write final category/type/sub types/order no back to the ticket custom fields (snapshots the form now, before resetForm)
+    if (id && CF_WRITE_MODE === 'success') queueFinalCF();   // NEW: write final category/type/sub types/order no back to the ticket custom fields (snapshots the form now, before resetForm)
     /* remember this complaint so the e-mail can still be drafted after the form is cleared */
     lastReg = { id: id ? String(id) : '', name: $('custName').value.trim(), email: $('email').value.trim(), orderNo: $('orderNo').value.trim(),
       issue: [optTxt('type'), optTxt('s1'), optTxt('s2')].filter(Boolean).join(' > ') || optTxt('cat'), desc: $('desc').value.trim() };
