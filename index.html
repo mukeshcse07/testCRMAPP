@@ -290,14 +290,31 @@ const H1_FALLBACK = null;
 const defByKey = k => cfDefs().find(d => d && d.key === k);
 const h1Def = () => { const d = defByKey('h1'); return (d && d.options && d) || (H1_FALLBACK && H1_FALLBACK.options ? H1_FALLBACK : null); };
 
-/* walk the h1 tree level by level, matching names (ignores case/punctuation) */
+/* word-based fallback matcher: "Item Missing" ~ "Missing Item", "Items Spoiled" ~ "Item Spoiled - Quality/Damaged/Defective" */
+const GENERIC_WORDS = ['item','issue','related','other','complaint','request','the','and','for'];
+const wordSet = t => new Set(String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter(w => w.length > 2).map(w => w.replace(/s$/, '')).filter(w => !GENERIC_WORDS.includes(w)));
+function bestByWords(list, name) {
+  const a = wordSet(name); if (!a.size || !list.length) return null;
+  let best = null, bs = 0, tie = false;
+  list.forEach(o => {
+    const b = wordSet(o.name); let n = 0; a.forEach(w => { if (b.has(w)) n++; });
+    const sc = n / Math.min(a.size, b.size || 1);
+    if (n && sc > bs) { bs = sc; best = o; tie = false; } else if (n && sc === bs) tie = true;
+  });
+  return best && !tie ? best : null;   // one clear best option sharing a meaningful word
+}
+
+/* walk the h1 tree level by level: exact/contains match first, then the word-based fallback */
 function h1Path(names) {
   const def = h1Def(); if (!def) return [];
   const out = []; let parent = null;
   for (let lv = 0; lv < names.length && names[lv]; lv++) {
     const list = (def.options[lv] || []).filter(o => o.parent === parent);
-    const hit = matchBy(list, 'name', [names[lv]]);
-    if (!hit) break;
+    const hit = matchBy(list, 'name', [names[lv]]) || bestByWords(list, names[lv]);
+    if (!hit) {
+      console.warn('[h1] level ' + (lv + 1) + ' NOT matched. App value: "' + names[lv] + '" | options under the chosen parent:', list.map(o => o.name));
+      break;
+    }
     out.push(hit); parent = hit.id;
   }
   return out;
@@ -325,6 +342,7 @@ function finalCFPayload() {
     const pk = [...new Set(picked.map(i => String(i.packageNumber || '').trim()).filter(Boolean))];
     if (pk.length) put('s1', pk.join(', '));
   }
+  console.log('[YApps] app values (type / sub1 / sub2):', optTxt('type'), '|', vis('s1') ? optTxt('s1') : '-', '|', vis('s2') ? optTxt('s2') : '-', '| h1 levels matched:', path.length);
   console.log('[YApps] custom field payload to write:', JSON.stringify(out));
   return out;
 }
