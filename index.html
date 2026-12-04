@@ -272,18 +272,17 @@ function queueStatus(value) {
   statusQ = statusQ.then(() => setApiStatus(value)).catch(() => {});
 }
 
-/* ---------- On final registration: write the FINAL selections back into the ticket custom fields ----------
-   Field map (from the ticket settings):
-   a1 Type (tags)                     <- Category (only when it matches one of the tags)
-   h1 E Com Ticket Category (hier.)   <- Complaint Type > Sub Type 1 > Sub Type 2
-   s3 Wrap Up Level 1 (text)          <- Sub Type 1
-   s4 Wrap Up Level 2 (text)          <- Sub Type 2
-   s1 Package ID (text)               <- order number (only when changed) */
+/* ---------- On Submit: update the ticket custom fields ----------
+   h1 E Com Ticket Category (hierarchical, 3 levels) <- Complaint Type > Sub Type 1 > Sub Type 2
+   s2 Product Details (long text)                    <- items the agent selected in the app, with quantity
+   s1 Package ID (text)                              <- package number(s) of the selected items
+   s21 CRM API Failure Alert                         <- written elsewhere, ONLY when an API call fails
+   Nothing else is written (no Type, no Wrap Up levels ...). */
+
 /* When are the ticket custom fields updated?
    'submit'  = as soon as the agent clicks Submit (after the form is validated), even if the CRM registration then fails
    'success' = only after the complaint is registered successfully */
 const CF_WRITE_MODE = 'submit';
-const A1_TAGS = ['E Commerce','Happiness Program','Store','Marketing/Other Emails','MOCD Community Program','Uniform','Call Wrap up','Incoming Call','Outgoing Call'];
 /* Optional: if the ticket's field definitions do not include the h1 options, paste the whole "h1" object
    from your settings JSON here, e.g. const H1_FALLBACK = { levels: [...], options: [[...],[...],[...]] }; */
 const H1_FALLBACK = null;
@@ -313,28 +312,18 @@ function h1Value(path) {
 function finalCFPayload() {
   const vis = id => !$(id + 'w').classList.contains('hide');
   const out = {};
-  const put = (key, val) => { out[key] = Array.isArray(val) ? val : String(val == null ? '' : val).slice(0, 250); };
-  const oldVal = k => String(flat(cfValues()[k]).join(', ')).trim();
-  /* text fields: skip when both the old and new value are empty */
-  const putText = (k, v) => { if (v || oldVal(k)) put(k, v); };
-
-  /* a1 Type is a TAGS field -> array with one tag, only when the Category matches a tag */
-  const a1 = defByKey('a1'), tags = (a1 && a1.tags) || A1_TAGS;
-  const tag = matchBy(tags.map(t => ({ t })), 't', [optTxt('cat')]);
-  if (tag) put('a1', [tag.t]);
+  const put = (key, val, max) => { out[key] = Array.isArray(val) ? val : String(val == null ? '' : val).slice(0, max || 250); };
 
   /* h1 E Com Ticket Category: Complaint Type > Sub Type 1 > Sub Type 2 */
   const path = h1Path([optTxt('type'), vis('s1') ? optTxt('s1') : '', vis('s2') ? optTxt('s2') : '']);
   if (path.length) put('h1', h1Value(path));
 
-  putText('s3', vis('s1') ? optTxt('s1') : '');
-  putText('s4', vis('s2') ? optTxt('s2') : '');
-
-  /* Package ID: write when the order number differs from what the field holds (also when empty) */
-  const ord = $('orderNo').value.trim();
-  if (ord) {
-    const oldNo = (pkgByKey().val.match(/\d{6,}/) || [''])[0];
-    if (oldNo !== ord) put('s1', ord);
+  /* s2 Product Details + s1 Package ID come from the items picked in the app (only when items were picked) */
+  if (picked.length) {
+    const lines = picked.map(i => '- ' + (i.productName || '') + ' (SKU: ' + (i.sku || '') + ') x ' + i.productTotalQuantity + (i.packageNumber ? ' [' + i.packageNumber + ']' : ''));
+    put('s2', lines.join('\n'), 2000);
+    const pk = [...new Set(picked.map(i => String(i.packageNumber || '').trim()).filter(Boolean))];
+    if (pk.length) put('s1', pk.join(', '));
   }
   console.log('[YApps] custom field payload to write:', JSON.stringify(out));
   return out;
@@ -676,6 +665,7 @@ async function applyAutofill() {
   if ($('orderNo').value.trim()) return;
   window.__yc = YC.raw;
   const bk = pkgByKey(YC.raw), pkg = bk.val || findCF(YC.raw), m = pkg.match(/\d{6,}/);
+  if (m) m[0] = m[0].slice(0, 12);   // only the first 12 digits (drops suffixes like INP1 / NPH1)
   console.log('[Package ID] field key:', bk.key || '(not found)', '| raw value:', JSON.stringify(pkg), '-> order no:', m ? m[0] : '(none)');
   if (!m) return;
   $('orderNo').value = m[0];
