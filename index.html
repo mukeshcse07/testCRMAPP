@@ -157,7 +157,7 @@ input[type=radio]{width:auto;margin:0}
         <div class="f"><label>Description <b>*</b></label><textarea id="desc" placeholder="Describe the complaint in detail..."></textarea><div class="em">Description is required</div></div>
         <div class="f"><label>Attachments</label><input type="file" id="files" multiple></div>
         <div class="sec">Assignment</div>
-        <div class="f"><label>Assign to Department <small style="color:#999;font-weight:400">(optional)</small></label><select id="dept"><option value="">-- None --</option></select></div>
+        <div class="f"><label>Assign to Department <b>*</b></label><select id="dept"><option value="">--Select--</option></select><div class="em">Select a department</div></div>
         <div class="f" id="refW"><label>Refund Status <b id="refStar" class="hide">*</b> <small style="color:#999;font-weight:400">(required when a department is assigned)</small></label><select id="refund"><option value="">-- Select --</option></select><div class="em">Select a refund status</div></div>
       </div>
 
@@ -471,7 +471,7 @@ function loadLookups() {
     api('GET', '/api/ext/crm/getComplaintDepatments').then(d => {
       if (!d.status) return;
       depts = d.data.filter(x => x.compDep && x.compDep.startsWith('Ecom') && x.compDep !== 'Ecom Contact Center');
-      fill($('dept'), depts, 'compDepId', 'compDep', '-- None --');
+      fill($('dept'), depts, 'compDepId', 'compDep', '--Select--');
     }).catch(() => {}),
     api('GET', '/api/ext/crm/getEcomStatuses').then(s => { if (Array.isArray(s.data)) { refunds = s.data.map(x => Object.assign({ refundSatusID: x.ecomStatusId }, x)); fill($('refund'), refunds, 'refundSatusID', 'refundStatus', '-- Select --'); } }).catch(() => {})
   ];
@@ -938,7 +938,7 @@ const CMAP = { 973: 'BH', 965: 'KW', 966: 'SA', 974: 'QA', 968: 'OM', 971: 'AE' 
 function validate() {
   const vis = id => !$(id + 'w').classList.contains('hide');
   const checks = [['mobile', !$('mobile').value.trim()], ['custName', !$('custName').value.trim()], ['cat', !$('cat').value], ['mode', !$('mode').value], ['type', !$('type').value],
-    ['s1', vis('s1') && !$('s1').value], ['s2', vis('s2') && !$('s2').value], ['desc', !$('desc').value.trim()], ['refund', $('dept').value && !$('refund').value]];
+    ['s1', vis('s1') && !$('s1').value], ['s2', vis('s2') && !$('s2').value], ['desc', !$('desc').value.trim()], ['dept', !$('dept').value], ['refund', $('dept').value && !$('refund').value]];
   let first = null;
   checks.forEach(([id, b]) => { bad(id, !!b); if (b && !first) first = id; });
   let attrBad = null;
