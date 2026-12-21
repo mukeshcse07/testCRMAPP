@@ -156,6 +156,10 @@ input[type=radio]{width:auto;margin:0}
         <div class="chip hide" id="pickW"><span id="pickInfo">No items selected</span><button class="link" id="pickBtn">Select items</button></div>
         <div class="f"><label>Description <b>*</b></label><textarea id="desc" placeholder="Describe the complaint in detail..."></textarea><div class="em">Description is required</div></div>
         <div class="f"><label>Attachments</label><input type="file" id="files" multiple></div>
+        <div id="payW" class="hide">
+          <div class="f"><label>Country <b>*</b></label><select id="country"></select><div class="em">Select a country</div></div>
+          <div class="f"><label>Outlet</label><input id="outlet" readonly placeholder="Filled automatically from the country"></div>
+        </div>
         <div class="sec">Assignment</div>
         <div class="f"><label>Assign to Department <b>*</b></label><select id="dept"><option value="">--Select--</option></select><div class="em">Select a department</div></div>
         <div class="f" id="refW"><label>Refund Status <b id="refStar" class="hide">*</b> <small style="color:#999;font-weight:400">(required when a department is assigned)</small></label><select id="refund"><option value="">-- Select --</option></select><div class="em">Select a refund status</div></div>
@@ -387,8 +391,12 @@ function reportFail(method, path, detail) {
 
 async function api(method, path, body) {
   const url = CFG.BASE_URL + path + (path.includes('?') ? '&' : '?') + 'apiKey=' + encodeURIComponent(CFG.API_KEY);
-  if (body && !(body instanceof FormData) && 'agentId' in body && !body.agentId)
-    throw new Error('Agent ID not found for ' + (YC.agentEmail || 'this agent') + '. Please contact admin.');
+  if (body && !(body instanceof FormData) && 'agentId' in body && !body.agentId) {
+    /* agent id was empty when the request was built - try to read it again from the ticket fields before giving up */
+    let id = AGENT_ID; try { id = id || agentIdFromCF(); } catch (e) {}
+    if (id) { AGENT_ID = id; body.agentId = id; }
+    else throw new Error('Agent ID is empty - enter it in the Agent ID box at the top (or fill the ticket field) and try again.');
+  }
   const headers = {}; let payload;
   if (token) headers.Authorization = 'Bearer ' + token;
   if (body instanceof FormData) payload = body; else if (body) { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
@@ -752,11 +760,39 @@ $('sug').addEventListener('mousedown', e => {
 const yReady = initYellow();
 
 /* ---------- register: category -> mode -> type -> sub type cascade ---------- */
+/* ---------- Payment issue: Country -> Outlet ----------
+   Shown only when the Complaint Type / Sub type contains the word "Payment".
+   Choosing a country fills the Outlet below it and that outlet code is sent as the complaint site. */
+const PAYMENT_RE = /payment/i;
+const COUNTRY_OUTLETS = [
+  { country: 'UAE',     code: '1000', name: 'EMKE Group Head Quarter' },
+  { country: 'Oman',    code: '3405', name: 'Lulu Webstore Oman' },
+  { country: 'Bahrain', code: '3605', name: 'Lulu Webstore, Bahrain' },
+  { country: 'Qatar',   code: '3005', name: 'Lulu Webstore Qatar' },
+  { country: 'Kuwait',  code: '9003', name: 'Regional Office Kuwait' },
+  { country: 'KSA',     code: '3704', name: 'Region Office KSA' }
+];
+const selTxt = id => { const e = $(id); return e && e.selectedIndex > 0 ? e.options[e.selectedIndex].text : ''; };
+const isPayment = () => ['type', 's1', 's2'].some(id => PAYMENT_RE.test(selTxt(id)));
+const payOutlet = () => COUNTRY_OUTLETS.find(x => x.country === $('country').value) || null;
+function updatePay() {
+  const on = isPayment();
+  $('payW').classList.toggle('hide', !on);
+  if (!on) { $('country').value = ''; $('outlet').value = ''; bad('country', false); }
+}
+fill($('country'), COUNTRY_OUTLETS, 'country', 'country');
+$('country').onchange = () => {
+  bad('country', false);
+  const o = payOutlet();
+  $('outlet').value = o ? o.code + ' - ' + o.name : '';
+};
+
 function fillTypes() {
   const mid = parseInt($('mode').value) || 1;
   fill($('type'), subTypes.filter(s => s.compModeId === mid), 'compSubTypeId', 'compSubType');
   ['s1w', 's2w', 'pickW'].forEach(i => $(i).classList.add('hide'));
   $('attrBox').innerHTML = '';
+  updatePay();
 }
 const root = () => subTypes.find(s => s.compSubTypeId == $('type').value);
 const needsOrder = () => { const r = root(); return !!(r && r.attributesMapping && r.attributesMapping.some(m => m.attribute.attributeName === 'E-commerce Order Number')); };
@@ -783,14 +819,16 @@ $('type').onchange = () => {
   renderAttrs();
   if (lvl1.length) { fill($('s1'), lvl1, 'compSubTypeId', 'compSubType'); $('s1w').classList.remove('hide'); }
   else { $('s1w').classList.add('hide'); if (r) leaf(); }
+  updatePay();
 };
 $('s1').onchange = () => {
   bad('s1', false); $('pickW').classList.add('hide');
   const c = lvl1.find(x => x.compSubTypeId == $('s1').value), kids = c ? (c.childSubtypes || []) : [];
   if (kids.length) { fill($('s2'), kids, 'compSubTypeId', 'compSubType'); $('s2w').classList.remove('hide'); }
   else { $('s2w').classList.add('hide'); if (c) leaf(); }
+  updatePay();
 };
-$('s2').onchange = () => { bad('s2', false); if ($('s2').value) leaf(); };
+$('s2').onchange = () => { bad('s2', false); if ($('s2').value) leaf(); updatePay(); };
 $('dept').onchange = () => $('refStar').classList.toggle('hide', !$('dept').value);
 ['mobile', 'custName', 'desc', 'mode', 'refund'].forEach(i => $(i).addEventListener('input', () => bad(i, false)));
 
@@ -938,7 +976,7 @@ const CMAP = { 973: 'BH', 965: 'KW', 966: 'SA', 974: 'QA', 968: 'OM', 971: 'AE' 
 function validate() {
   const vis = id => !$(id + 'w').classList.contains('hide');
   const checks = [['mobile', !$('mobile').value.trim()], ['custName', !$('custName').value.trim()], ['cat', !$('cat').value], ['mode', !$('mode').value], ['type', !$('type').value],
-    ['s1', vis('s1') && !$('s1').value], ['s2', vis('s2') && !$('s2').value], ['desc', !$('desc').value.trim()], ['dept', !$('dept').value], ['refund', $('dept').value && !$('refund').value]];
+    ['s1', vis('s1') && !$('s1').value], ['s2', vis('s2') && !$('s2').value], ['desc', !$('desc').value.trim()], ['country', isPayment() && !$('country').value], ['dept', !$('dept').value], ['refund', $('dept').value && !$('refund').value]];
   let first = null;
   checks.forEach(([id, b]) => { bad(id, !!b); if (b && !first) first = id; });
   let attrBad = null;
@@ -969,7 +1007,7 @@ $('submit').onclick = async () => {
     const products = picked.map(i => ({ orderNo: order.orderNumber, packageNo: i.packageNumber, sku: i.sku, description: i.productName, quantity: Number(i.productTotalQuantity) || 0, unitPrice: Number(i.baseProductPrice) || 0 }));
     const res = await api('POST', '/api/ext/crm/registerComplaint', {
       agentId: AGENT_ID, customerID, countryCode: cc, mobile: num, customerName: $('custName').value.trim(), address: $('address').value.trim(), email: $('email').value.trim(),
-      compModeId: Number($('mode').value), type: Number($('cat').value), compSubTypeId: Number(subId), deptId: 1, compMessage: $('desc').value.trim(), complaintSite: site,
+      compModeId: Number($('mode').value), type: Number($('cat').value), compSubTypeId: Number(subId), deptId: 1, compMessage: $('desc').value.trim(), complaintSite: (isPayment() && payOutlet()) ? payOutlet().code : site,
       currentDeptId: 1, initialAssignDept: dept ? Number(dept) : null, currentStatus: 'Open', siteID, isArabic: false, language, countryID,
       refundSatusID: refund ? Number(refund) : null, referenceNo: refVal(), attributes, ecomSelectedProducts: products.length ? products : undefined
     });
@@ -1119,7 +1157,7 @@ async function addNote() {
   const t = $('noteIn').value.trim(); if (!t) return;
   busy($('noteBtn'), true);
   try { const r = await api('POST', '/api/ext/crm/addComplaintNote', { agentId: AGENT_ID, complaintId: Number(cur.complaintId), note: t }); if (r.status) { $('noteIn').value = ''; loadNotes(); toast('Note added', 'ok'); } else toast('Could not add note', 'err'); }
-  catch (e) { if (e.message !== 'expired') toast('Could not add note', 'err'); }
+  catch (e) { if (e.message !== 'expired') toast(errMsg(e, 'Could not add note'), 'err'); }
   busy($('noteBtn'), false);
 }
 const errMsg = (e, d) => e.message && e.message !== 'Failed to fetch' && !/^HTTP /.test(e.message) ? e.message : d;
@@ -1174,7 +1212,7 @@ async function doClose() {
     const rca = $('rca').value || cur.rcaId;
     const r = await api('PUT', '/api/ext/crm/closeComplaint', { agentId: AGENT_ID, complaintId: Number(cur.complaintId), id: la ? la.id || 0 : 0, actionTaken: $('act').value.trim(), rcaId: rca ? Number(rca) : undefined });
     if (r.status) { $('sheetOv').classList.add('hide'); toast('Complaint closed successfully', 'ok'); openComplaint(cur.complaintId); } else toast(r.message || 'Failed to close complaint', 'err');
-  } catch (e) { if (e.message !== 'expired') toast('Failed to close complaint. Please try again.', 'err'); }
+  } catch (e) { if (e.message !== 'expired') toast(errMsg(e, 'Failed to close complaint. Please try again.'), 'err'); }
   busy($('sOk'), false);
 }
 async function doReopen() {
@@ -1183,7 +1221,7 @@ async function doReopen() {
   try {
     const r = await api('POST', '/api/ext/crm/reopenComplaint', { agentId: AGENT_ID, complaintId: Number(cur.complaintId), assignedFromDept: curDept(cur), assignedToDept: Number(d), actionTaken: a });
     if (r.status) { $('sheetOv').classList.add('hide'); toast(r.message || 'Complaint reopened', 'ok'); openComplaint(cur.complaintId); } else toast(r.message || 'Failed to reopen complaint', 'err');
-  } catch (e) { if (e.message !== 'expired') toast('Failed to reopen complaint. Please try again.', 'err'); }
+  } catch (e) { if (e.message !== 'expired') toast(errMsg(e, 'Failed to reopen complaint. Please try again.'), 'err'); }
   busy($('sOk'), false);
 }
 
