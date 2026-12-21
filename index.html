@@ -1130,7 +1130,7 @@ function renderDetail() {
         <div class="f"><label>Action taken <b>*</b></label><textarea id="asAction" style="height:76px" placeholder="Describe the action taken..."></textarea><div class="em">Action taken is required</div></div>
         <div class="f"><label>Upload images</label><input type="file" id="asFiles" multiple accept="image/*"></div>
         <button class="btn full" id="asBtn" style="font-size:15px;padding:12px">Assign</button>`
-      : `<div class="grid" style="margin-bottom:0"><div class="w"><small>Current department</small>${esc((d.depId && d.depId.deptDesc) || (la && la.assignToDept && la.assignToDept.compDep) || '-')}</div></div>
+      : `<div class="grid" style="margin-bottom:0"><div class="w"><small>Current department</small>${esc((la && la.assignToDept && la.assignToDept.compDep) || (d.depId && d.depId.deptDesc) || '-')}</div></div>
          <div style="font-size:12px;color:var(--mut);margin-top:10px">${closed ? 'This complaint is closed. Reopen it to assign again.' : 'It can be assigned again once it is back with Ecom Contact Center.'}</div>`}
     </div></div>
 
